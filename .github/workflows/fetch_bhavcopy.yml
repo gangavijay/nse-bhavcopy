@@ -1,0 +1,64 @@
+name: Fetch NSE Bhavcopy EOD
+
+on:
+  schedule:
+    # Runs Monday-Friday at 5:45 PM IST (12:15 UTC) and 6:15 PM IST (12:45 UTC)
+    - cron: '15 12 * * 1-5'
+    - cron: '45 12 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      custom_date:
+        description: 'Optional DDMMYYYY (e.g. 26112026) - leave blank for today IST'
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  download-bhavcopy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download & Validate NSE Bhavcopy CSV
+        env:
+          CUSTOM_DATE: ${{ github.event.inputs.custom_date }}
+        run: |
+          mkdir -p data
+          if [ -n "$CUSTOM_DATE" ]; then
+            TARGET_DATE="$CUSTOM_DATE"
+          else
+            TARGET_DATE=$(TZ='Asia/Kolkata' date +%d%m%Y)
+          fi
+
+          FILE="data/sec_bhavdata_full_${TARGET_DATE}.csv"
+          URL="https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_${TARGET_DATE}.csv"
+
+          echo "Fetching $URL ..."
+          curl -f -L --retry 3 --retry-delay 5 --max-time 30 \
+            -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+            -H "Accept: text/csv,text/plain,*/*" \
+            -H "Referer: https://www.nseindia.com/all-reports" \
+            "$URL" -o "$FILE"
+
+          # Verify it is a real CSV with EQ rows (not an HTML error or empty file)
+          if ! grep -q ", EQ," "$FILE"; then
+            echo "Invalid or holiday file received. Removing $FILE."
+            rm -f "$FILE"
+            exit 0
+          fi
+
+          echo "Success: Saved $(wc -l < "$FILE") rows to $FILE"
+
+      - name: Commit and push CSV to repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if ! git diff --staged --quiet; then
+            git commit -m "Add Bhavcopy CSV $(TZ='Asia/Kolkata' date +%Y-%m-%d)"
+            git push
+          else
+            echo "No new Bhavcopy file to commit."
+          fi
